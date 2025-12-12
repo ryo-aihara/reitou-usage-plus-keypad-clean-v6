@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>冷凍蓄冷材 使用管理 PLUS（台・C版 v6）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+
+  <style>
+    body { font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;margin:0;padding:16px;background:#f5f5f5; }
+    h1 { font-size:18px;margin-bottom:10px; }
+    .card { background:#fff;border-radius:8px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.1); }
+    label { font-size:13px;margin-top:8px;display:block; }
+    input,button { width:100%;padding:8px;font-size:14px;margin-top:4px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box; }
+    button.primary { background:#007bff;color:#fff;border:none; }
+    button.secondary { background:#e0e0e0;border:none; }
+    button.danger { background:#dc3545;color:#fff;border:none;font-size:11px;padding:4px 6px;border-radius:4px;width:auto; }
+    .row { display:flex;gap:6px; }
+    .row > div { flex:1; }
+    .unit-row { display:flex;font-size:11px;color:#666;text-align:center;margin-top:2px; }
+    .unit-row > div { flex:1; }
+    .summary { background:#f8f9fa;border:1px solid #ddd;border-radius:6px;padding:8px;font-size:13px;margin-top:10px; }
+    .summary-line { display:flex;justify-content:space-between;margin-top:4px; }
+    .summary-total { background:#fff3cd;margin-top:8px;padding:6px;border-radius:6px;font-weight:bold;color:#856404; }
+    table { width:100%;border-collapse:collapse;font-size:12px;min-width:760px; }
+    th,td { border-bottom:1px solid #eee;padding:4px;text-align:right;white-space:nowrap; }
+    th:first-child,td:first-child { text-align:left; }
+    .today-row { background:#fff9d9; }
+  </style>
+</head>
+<body>
+
+<h1>冷凍蓄冷材 使用管理 PLUS（台・C版 v6）</h1>
+
+<div class="card">
+  <label>日付</label>
+  <input type="date" id="dateInput">
+  <button id="todayBtn" class="secondary">今日</button>
+
+  <label>出庫</label>
+  <div class="row">
+    <div><input type="tel" inputmode="numeric" id="shipD" placeholder="台"></div>
+    <div><input type="tel" inputmode="numeric" id="shipC" placeholder="C"></div>
+  </div>
+  <div class="unit-row"><div>台</div><div>C</div></div>
+
+  <label>前半</label>
+  <div class="row">
+    <div><input type="tel" inputmode="numeric" id="fD" placeholder="台"></div>
+    <div><input type="tel" inputmode="numeric" id="fC" placeholder="C"></div>
+  </div>
+  <div class="unit-row"><div>台</div><div>C</div></div>
+
+  <label>後半</label>
+  <div class="row">
+    <div><input type="tel" inputmode="numeric" id="sD" placeholder="台"></div>
+    <div><input type="tel" inputmode="numeric" id="sC" placeholder="C"></div>
+  </div>
+  <div class="unit-row"><div>台</div><div>C</div></div>
+
+  <label>残</label>
+  <div class="row">
+    <div><input type="tel" inputmode="numeric" id="rD" placeholder="台"></div>
+    <div><input type="tel" inputmode="numeric" id="rC" placeholder="C"></div>
+  </div>
+  <div class="unit-row"><div>台</div><div>C</div></div>
+
+  <button id="calcBtn" class="secondary">計算だけする</button>
+  <button id="saveBtn" class="primary">この内容で保存</button>
+
+  <div id="summary" class="summary"></div>
+</div>
+
+<div class="card">
+  <h2 style="font-size:15px;">履歴一覧（最新10件）</h2>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>日付</th>
+          <th>出庫</th>
+          <th>前半</th>
+          <th>後半</th>
+          <th>残</th>
+          <th>持ち出し</th>
+          <th>総使用</th>
+          <th>削除</th>
+        </tr>
+      </thead>
+      <tbody id="history"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+  // 換算定数（相棒の正解ルール）
+  const C_PER_D = 24;   // 1台 = 24C
+  const S_PER_C = 20;   // 1C = 20枚
+  const S_PER_D = C_PER_D * S_PER_C; // 480枚
+
+  const STORAGE_KEY = "reitou-usage-plus-keypad-clean-v6";
+  const DRAFT_KEY   = "reitou-usage-plus-keypad-clean-v6-draft";
+  const LAST_DAY_KEY= "reitou-usage-plus-keypad-clean-v6-lastday";
+  const MAX_HISTORY = 10;
+
+  const $ = id => document.getElementById(id);
+
+  const shipD = $("shipD"), shipC = $("shipC");
+  const fD = $("fD"), fC = $("fC");
+  const sD = $("sD"), sC = $("sC");
+  const rD = $("rD"), rC = $("rC");
+
+  const dateInput = $("dateInput"), todayBtn = $("todayBtn");
+  const calcBtn = $("calcBtn"), saveBtn = $("saveBtn");
+  const summary = $("summary"), historyBody = $("history");
+
+  const todayStr = () => new Date().toISOString().slice(0,10);
+
+  // 台・C → 枚
+  const toSheets = (d,c) => (+d||0)*S_PER_D + (+c||0)*S_PER_C;
+
+  // 枚 → 台・C（表示は台Cのみ）
+  const fromSheets = n => {
+    let t = n;
+    const d = Math.floor(t / S_PER_D);
+    t %= S_PER_D;
+    const c = Math.floor(t / S_PER_C);
+    return { d, c };
+  };
+
+  const comboStr = n => {
+    const v = fromSheets(n);
+    return `${v.d}台${v.c}C`;
+  };
+
+  function calcCurrent() {
+    const ship   = toSheets(shipD.value, shipC.value);
+    const first  = toSheets(fD.value,   fC.value);
+    const second = toSheets(sD.value,   sC.value);
+    const remain = toSheets(rD.value,   rC.value);
+    return {
+      date: dateInput.value || todayStr(),
+      ship, first, second, remain,
+      carry: ship - first - second - remain,
+      use: ship - remain
+    };
+  }
+
+  function renderSummary() {
+    const v = calcCurrent();
+    summary.innerHTML = `
+      <div class="summary-line">出庫：${comboStr(v.ship)}</div>
+      <div class="summary-line">前半：${comboStr(v.first)}</div>
+      <div class="summary-line">後半：${comboStr(v.second)}</div>
+      <div class="summary-line">残：${comboStr(v.remain)}</div>
+      <div class="summary-line">持ち出し：${comboStr(v.carry)}</div>
+      <div class="summary-total">総使用：${comboStr(v.use)}</div>
+    `;
+  }
+
+  // ------- 下書き（当日だけ） -------
+  function saveDraft() {
+    const draft = {
+      date: dateInput.value,
+      shipD: shipD.value, shipC: shipC.value,
+      fD: fD.value, fC: fC.value,
+      sD: sD.value, sC: sC.value,
+      rD: rD.value, rC: rC.value
+    };
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  }
+
+  function loadDraft() {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (!d || typeof d !== "object") return null;
+      return d;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function clearInputs() {
+    shipD.value = ""; shipC.value = "";
+    fD.value = ""; fC.value = "";
+    sD.value = ""; sC.value = "";
+    rD.value = ""; rC.value = "";
+  }
+
+  // ★ここが今回の肝：日付が変わってたら自動で「今日＆空欄」にする
+  function dailyResetIfNeeded() {
+    const today = todayStr();
+    const last = localStorage.getItem(LAST_DAY_KEY);
+
+    if (last !== today) {
+      localStorage.setItem(LAST_DAY_KEY, today);
+      localStorage.removeItem(DRAFT_KEY);   // 前日の下書きは消す
+      dateInput.value = today;              // 日付を今日に更新
+      clearInputs();                        // 入力欄をクリア
+      saveDraft();                          // 空の下書きを作っておく（復元安定）
+      renderSummary();
+    }
+  }
+
+  // ------- 履歴 -------
+  function loadHistory() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const data = JSON.parse(raw);
+      return Array.isArray(data) ? data : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveHistory(list) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  }
+
+  function renderHistory() {
+    const list = loadHistory().sort((a,b)=>a.date.localeCompare(b.date));
+    historyBody.innerHTML = "";
+    const today = todayStr();
+
+    list.forEach((item, index) => {
+      const tr = document.createElement("tr");
+      if (item.date === today) tr.className = "today-row";
+      tr.innerHTML = `
+        <td>${item.date}</td>
+        <td>${comboStr(item.ship)}</td>
+        <td>${comboStr(item.first)}</td>
+        <td>${comboStr(item.second)}</td>
+        <td>${comboStr(item.remain)}</td>
+        <td>${comboStr(item.carry)}</td>
+        <td>${comboStr(item.use)}</td>
+        <td><button class="danger" onclick="delItem(${index})">削除</button></td>
+      `;
+      historyBody.appendChild(tr);
+    });
+  }
+
+  function delItem(i) {
+    const list = loadHistory();
+    list.splice(i, 1);
+    saveHistory(list);
+    renderHistory();
+  }
+
+  // ------- イベント -------
+  todayBtn.onclick = () => {
+    dateInput.value = todayStr();
+    saveDraft();
+    renderSummary();
+  };
+
+  calcBtn.onclick = () => {
+    renderSummary();
+    saveDraft();
+  };
+
+  saveBtn.onclick = () => {
+    const v = calcCurrent();
+    renderSummary();
+
+    let list = loadHistory().filter(x => x.date !== v.date);
+    list.push(v);
+    list.sort((a,b)=>a.date.localeCompare(b.date));
+    while (list.length > MAX_HISTORY) list.shift();
+    saveHistory(list);
+    renderHistory();
+    saveDraft();
+  };
+
+  [
+    dateInput,
+    shipD, shipC,
+    fD, fC,
+    sD, sC,
+    rD, rC
+  ].forEach(el => el.addEventListener("input", () => {
+    saveDraft();
+  }));
+
+  // ★Safari対策：戻ってきた時/復元された時にも日付チェック
+  window.addEventListener("pageshow", () => {
+    dailyResetIfNeeded();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) dailyResetIfNeeded();
+  });
+
+  // ------- 初期化 -------
+  (function init() {
+    const today = todayStr();
+    localStorage.setItem(LAST_DAY_KEY, today); // 初回は今日として記録
+    dateInput.value = today;
+
+    // まず日付またぎリセットを適用
+    dailyResetIfNeeded();
+
+    // 当日の下書きがあれば復元
+    const draft = loadDraft();
+    if (draft && draft.date === today) {
+      dateInput.value = today;
+      shipD.value = draft.shipD || "";
+      shipC.value = draft.shipC || "";
+      fD.value = draft.fD || "";
+      fC.value = draft.fC || "";
+      sD.value = draft.sD || "";
+      sC.value = draft.sC || "";
+      rD.value = draft.rD || "";
+      rC.value = draft.rC || "";
+    } else {
+      // 下書きがない場合は空で開始
+      clearInputs();
+      saveDraft();
+    }
+
+    renderSummary();
+    renderHistory();
+  })();
+</script>
+
+</body>
+</html>
